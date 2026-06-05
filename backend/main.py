@@ -1,5 +1,7 @@
 from fastapi import FastAPI, Depends, HTTPException, status, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 from starlette.middleware.gzip import GZipMiddleware
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete as sa_delete, text
@@ -8,6 +10,7 @@ from typing import List, Optional
 from datetime import datetime, timedelta, date, time
 import time as _time
 import logging
+import os
 
 import models
 import schemas
@@ -58,11 +61,9 @@ def _cache_invalidate():
 async def startup():
     async with engine.begin() as conn:
         await conn.run_sync(models.Base.metadata.create_all)
-        # Detect dialect to use correct column type
-        dialect = engine.dialect.name  # "postgresql" or "sqlite"
-        col_type = "TIMESTAMP" if dialect == "postgresql" else "DATETIME"
+        # SQLite-only: add updated_at column if it doesn't exist yet
         try:
-            await conn.execute(text(f"ALTER TABLE timetable_configs ADD COLUMN updated_at {col_type} DEFAULT CURRENT_TIMESTAMP"))
+            await conn.execute(text("ALTER TABLE timetable_configs ADD COLUMN updated_at DATETIME DEFAULT CURRENT_TIMESTAMP"))
             logger.info("Added updated_at column to timetable_configs")
         except Exception as e:
             logger.debug(f"updated_at column likely already exists: {e}")
@@ -70,6 +71,11 @@ async def startup():
 
 @app.get("/")
 def read_root():
+    # If the compiled frontend is present, serve index.html
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    dist_index = os.path.join(base_dir, "dist", "index.html")
+    if os.path.exists(dist_index):
+        return FileResponse(dist_index)
     return {"message": "Welcome to Master Timetable API"}
 
 # ═══════════════════════════════════
@@ -1011,3 +1017,53 @@ async def export_excel(
             "Access-Control-Expose-Headers": "Content-Disposition"
         }
     )
+
+# ═══════════════════════════════════
+#  SERVE COMPILED REACT FRONTEND
+# ═══════════════════════════════════
+import sys
+
+def _get_base_dir():
+    """Get the base directory — handles both dev and PyInstaller frozen modes."""
+    if getattr(sys, 'frozen', False):
+        # Running as compiled exe — PyInstaller extracts to sys._MEIPASS
+        return sys._MEIPASS
+    return os.path.dirname(os.path.abspath(__file__))
+
+dist_path = os.path.join(_get_base_dir(), "dist")
+if os.path.exists(dist_path):
+    app.mount("/assets", StaticFiles(directory=os.path.join(dist_path, "assets")), name="assets")
+
+    @app.get("/{catchall:path}")
+    async def serve_react_app(catchall: str):
+        # Check if the requested path is an actual file in dist/ (e.g. favicon.svg)
+        file_path = os.path.join(dist_path, catchall)
+        if os.path.exists(file_path) and os.path.isfile(file_path):
+            return FileResponse(file_path)
+        return FileResponse(os.path.join(dist_path, "index.html"))
+
+# ═══════════════════════════════════
+#  STANDALONE LAUNCHER
+# ═══════════════════════════════════
+if __name__ == "__main__":
+    import uvicorn
+    import webbrowser
+    import threading
+
+    PORT = 8000
+    HOST = "127.0.0.1"
+
+    def open_browser():
+        """Open the browser after a short delay to let the server start."""
+        import time as t
+        t.sleep(1.5)
+        webbrowser.open(f"http://{HOST}:{PORT}")
+
+    print("=" * 50)
+    print("  CampusSync — Timetable Management System")
+    print(f"  Running on http://{HOST}:{PORT}")
+    print("  Press Ctrl+C to stop the server")
+    print("=" * 50)
+
+    threading.Thread(target=open_browser, daemon=True).start()
+    uvicorn.run(app, host=HOST, port=PORT, log_level="info")

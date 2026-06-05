@@ -495,6 +495,25 @@ function AllocationModal({ cell, onClose, onSaveLocal, onDeleteLocal, allocation
       batches: allocationData.batches_input ? allocationData.batches_input.split(',').map((b: string) => b.trim()).filter((b: string) => b) : []
     };
 
+    // --- Local Collision Check ---
+    const ignoreFacultyCollision = selectedFac?.ignore_collision === true;
+    for (const a of allocations) {
+      if (isEditing && a.id === cell.allocationId) continue;
+      
+      if (a.day_of_week === allocation.day_of_week && a.start_time === allocation.start_time) {
+        // Faculty Collision
+        if (!ignoreFacultyCollision && a.faculty_id && a.faculty_id === allocation.faculty_id) {
+          setErrorMsg(`Faculty ${selectedFac?.name || ''} is already teaching another class at this time.`);
+          return;
+        }
+        // Semester/Batch Collision
+        if (a.semester_id && a.semester_id === allocation.semester_id) {
+          setErrorMsg(`This Semester/Batch already has a subject scheduled at this time.`);
+          return;
+        }
+      }
+    }
+
     onSaveLocal(allocation, isEditing);
   };
 
